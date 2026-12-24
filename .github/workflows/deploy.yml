@@ -1,7 +1,9 @@
 # .github/workflows/deploy.yml
 # Triggered after the Docker image build completes on main.
-# SSHes into the Utility Pi, pulls the latest image from ghcr.io,
-# and restarts the starlink-tracker container.
+# Joins the tailnet (Tailscale, tag:ci), SSHes into the Utility Pi's tailnet
+# address on port 22 (homelab-network#21), pulls the latest image from ghcr.io,
+# and restarts the starlink-tracker container. Also runs on demand:
+# gh workflow run deploy.yml
 name: Deploy to Utility Pi
 
 on:
@@ -9,6 +11,7 @@ on:
     workflows: ["Build and publish Docker image"]
     types: [completed]
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   deploy:
@@ -16,15 +19,27 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Only deploy if the image build succeeded
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
     steps:
+      # Join the tailnet as an ephemeral tag:ci node, so the SSH step reaches
+      # the Pi at its tailnet address. No inbound port on the home network;
+      # the tailnet policy allows tag:ci -> tag:utility tcp:22 only
+      # (homelab-network#21).
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+          ping: ${{ secrets.DEPLOY_HOST }}
+
       - name: Deploy via SSH
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
-          port: 2222
+          port: 22
           script: |
             set -e
             cd ~/git/starlink-tracker
